@@ -178,6 +178,22 @@ CARD_CSS = """
 .analyst-note-label {
     font-size: 0.68rem; font-weight: 700; letter-spacing: 0.08em; color: #ffb020; margin-bottom: 0.35rem;
 }
+.splits {
+    margin-top: 0.8rem; padding: 0.7rem 0.9rem; border-radius: 10px;
+    background: rgba(90, 140, 255, 0.07); border: 1px solid rgba(90, 140, 255, 0.22);
+    font-size: 0.78rem; color: #b8c2dc;
+}
+.splits-label { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.08em; color: #7aa2ff; margin-bottom: 0.4rem; }
+.splits-books { display: flex; flex-wrap: wrap; gap: 0.9rem 1.4rem; }
+.splits-book { min-width: 215px; }
+.splits-book-name { font-weight: 700; color: #e4e9f5; margin-bottom: 0.2rem; }
+.splits-table { border-collapse: collapse; width: 100%; }
+.splits-table th { font-size: 0.66rem; color: #6d7690; text-align: left; font-weight: 600; padding: 1px 6px 1px 0; }
+.splits-table td { padding: 1px 6px 1px 0; }
+.split-gap { font-weight: 700; }
+.split-money { color: #3ac982; }
+.split-tix { color: #ffb020; }
+.splits-legend { margin-top: 0.45rem; font-size: 0.68rem; color: #6d7690; }
 .my-bets-label {
     font-size: 0.68rem; font-weight: 700; letter-spacing: 0.08em; color: #6d7690; margin-bottom: 0.4rem;
 }
@@ -258,7 +274,8 @@ def team_logo_img(team: str, team_logos: dict) -> str:
     return f'<img class="team-logo" src="{url}" alt="{team}">' if url else ""
 
 
-def render_game_card(row, team_logos: dict, bets: pd.DataFrame = None, notes: pd.DataFrame = None) -> str:
+def render_game_card(row, team_logos: dict, bets: pd.DataFrame = None, notes: pd.DataFrame = None,
+                     splits: pd.DataFrame = None) -> str:
     away_color = TEAM_COLORS.get(row["away_team"], "#5b6478")
     home_color = TEAM_COLORS.get(row["home_team"], "#5b6478")
     div_badge = '<span class="div-badge">Division game</span>' if row["div_game"] else ""
@@ -339,12 +356,13 @@ def render_game_card(row, team_logos: dict, bets: pd.DataFrame = None, notes: pd
       </div>
       <div class="game-footer">{format_weather(row)} &middot; Rest: {row['home_team']} {row['home_rest_days']}d / {row['away_team']} {row['away_rest_days']}d</div>
       {render_analyst_note_block(row['game_id'], notes) if notes is not None else ""}
+      {render_splits_block(row['game_id'], splits, row['away_team'], row['home_team']) if splits is not None else ""}
       {render_bets_block(row['game_id'], bets) if bets is not None else ""}
     </div>
     """
 
 
-def render_result_card(row, team_logos: dict, bets: pd.DataFrame = None) -> str:
+def render_result_card(row, team_logos: dict, bets: pd.DataFrame = None, splits: pd.DataFrame = None) -> str:
     """Card for an already-played game: the frozen (open-line) prediction
     from prediction_log.parquet next to the actual result, with the two
     correctness calls kept as separate badges -- a model can get the
@@ -409,6 +427,7 @@ def render_result_card(row, team_logos: dict, bets: pd.DataFrame = None) -> str:
           <div class="stat-line">Beat own line: {own_line_badge} <span class="sub">(ref. only)</span></div>
         </div>
       </div>
+      {render_splits_block(row['game_id'], splits, row['away_team'], row['home_team']) if splits is not None else ""}
       {render_bets_block(row['game_id'], bets) if bets is not None else ""}
     </div>
     """
@@ -462,6 +481,75 @@ def render_analyst_note_block(game_id: str, notes: pd.DataFrame) -> str:
         return ""
     items = "".join(f'<div>{n["note"]}</div>' for _, n in game_notes.iterrows())
     return f'<div class="analyst-note"><div class="analyst-note-label">ANALYST NOTE</div>{items}</div>'
+
+
+@st.cache_data(ttl=300)
+def load_betting_splits() -> pd.DataFrame:
+    """Latest %bets / %handle per game, book, market and side
+    (tracking/betting_splits.py). Empty frame when nothing's been captured."""
+    path = config.OUTPUTS_DIR / "betting_splits.csv"
+    if not path.exists():
+        return pd.DataFrame()
+    df = pd.read_csv(path)
+    if df.empty:
+        return df
+    key = ["game_id", "book", "market", "selection"]
+    return df.sort_values("captured_at").groupby(key, dropna=False).tail(1)
+
+
+SPLITS_GAP_FLAG = 10  # pts of handle-minus-bets gap worth highlighting
+
+
+def render_splits_block(game_id: str, splits: pd.DataFrame, away: str, home: str) -> str:
+    """Per-book betting splits for one game. Gap = %handle - %bets: a big
+    positive gap means larger-than-average bets on that side (money), a big
+    negative gap means a ticket-heavy (public) side. Built as ONE unindented,
+    blank-line-free string (Streamlit's markdown truncates it otherwise)."""
+    if splits is None or splits.empty:
+        return ""
+    g = splits[splits["game_id"] == game_id]
+    if g.empty:
+        return ""
+
+    def sel_label(r) -> str:
+        if r["market"] == "spread" and pd.notna(r["line"]):
+            return f'{r["selection"]} {r["line"]:+g}'
+        if r["market"] == "total" and pd.notna(r["line"]):
+            return f'{r["selection"]} {r["line"]:g}'
+        return str(r["selection"])
+
+    def sort_key(r):
+        order = {"spread": 0, "moneyline": 1, "total": 2}[r["market"]]
+        side = 0 if r["selection"] in (away, "Over") else 1
+        return (order, side)
+
+    book_order = {"Circa": 0, "DraftKings": 1, "BetMGM": 2}
+    parts = []
+    for book in sorted(g["book"].unique(), key=lambda b: book_order.get(b, 9)):
+        b = g[g["book"] == book]
+        stamp = pd.to_datetime(b["captured_at"], utc=True).max().tz_convert("America/New_York")
+        rows = []
+        for _, r in sorted(b.iterrows(), key=lambda x: sort_key(x[1])):
+            gap = r["pct_handle"] - r["pct_bets"]
+            cls = ""
+            if gap >= SPLITS_GAP_FLAG:
+                cls = " split-money"
+            elif gap <= -SPLITS_GAP_FLAG:
+                cls = " split-tix"
+            rows.append(
+                f'<tr><td>{r["market"].title()[:6] if r["market"] != "moneyline" else "ML"}</td>'
+                f'<td>{sel_label(r)}</td><td>{r["pct_bets"]:.0f}%</td><td>{r["pct_handle"]:.0f}%</td>'
+                f'<td class="split-gap{cls}">{gap:+.0f}</td></tr>')
+        parts.append(
+            f'<div class="splits-book"><div class="splits-book-name">{book} '
+            f'<span class="sub">updated {stamp:%a} {stamp.hour % 12 or 12}:{stamp:%M} {stamp:%p} ET</span></div>'
+            f'<table class="splits-table"><tr><th></th><th>Side</th><th>Bets</th><th>Handle</th><th>Gap</th></tr>'
+            f'{"".join(rows)}</table></div>')
+    legend = ('<div class="splits-legend">Gap = % handle &minus; % bets. '
+              '<span class="split-money">+10 or more</span>: bigger-than-average bets (money). '
+              '<span class="split-tix">&minus;10 or less</span>: ticket-heavy (public).</div>')
+    return (f'<div class="splits"><div class="splits-label">BETTING SPLITS</div>'
+            f'<div class="splits-books">{"".join(parts)}</div>{legend}</div>')
 
 
 def _use_live_predictions_for_pending(week_predictions: pd.DataFrame, live: pd.DataFrame) -> pd.DataFrame:
@@ -1081,6 +1169,7 @@ def main():
     team_logos = load_team_logos()
     bets = load_bets()
     notes = load_analyst_notes()
+    splits = load_betting_splits()
 
     with st.spinner("Loading schedule..."):
         schedule = load_full_schedule(config.CURRENT_SEASON)
@@ -1139,7 +1228,7 @@ def main():
                     st.info("No games match the current filters.")
                 else:
                     for _, row in view.iterrows():
-                        st.markdown(render_game_card(row, team_logos, bets, notes), unsafe_allow_html=True)
+                        st.markdown(render_game_card(row, team_logos, bets, notes, splits), unsafe_allow_html=True)
 
         if any_played:
             with st.spinner("Loading completed games..."):
@@ -1157,7 +1246,7 @@ def main():
                     "spread call = against-the-spread -- these can and do disagree."
                 )
                 for _, row in completed.iterrows():
-                    st.markdown(render_result_card(row, team_logos, bets), unsafe_allow_html=True)
+                    st.markdown(render_result_card(row, team_logos, bets, splits), unsafe_allow_html=True)
 
             if not week_predictions.empty:
                 st.markdown(f"##### Model Results Summary — Week {week_choice}")
