@@ -184,7 +184,12 @@ CARD_CSS = """
     font-size: 0.78rem; color: #b8c2dc;
 }
 .splits-label { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.08em; color: #7aa2ff; margin-bottom: 0.4rem; }
+.splits-body { display: flex; flex-wrap: wrap; gap: 0.9rem 1.8rem; align-items: flex-start; }
 .splits-books { display: flex; flex-wrap: wrap; gap: 0.9rem 1.4rem; }
+.splits-read { flex: 1 1 260px; min-width: 240px; padding-left: 1rem; border-left: 1px solid rgba(122, 162, 255, 0.25); }
+.splits-read-label { font-size: 0.66rem; font-weight: 700; letter-spacing: 0.08em; color: #7aa2ff; margin-bottom: 0.3rem; }
+.splits-read-item { margin-bottom: 0.3rem; line-height: 1.4; color: #cdd5ea; }
+.splits-read-item:before { content: "•  "; color: #7aa2ff; }
 .splits-book { min-width: 215px; }
 .splits-book-name { font-weight: 700; color: #e4e9f5; margin-bottom: 0.2rem; }
 .splits-table { border-collapse: collapse; width: 100%; }
@@ -316,6 +321,14 @@ def render_game_card(row, team_logos: dict, bets: pd.DataFrame = None, notes: pd
     else:
         total_line = ""
 
+    # Only pass the model's lean to the splits read when it is material.
+    splits_spread_lean = None
+    if pd.notna(row["spread_edge"]) and abs(row["spread_edge"]) >= 1.0:
+        splits_spread_lean = row["home_team"] if row["spread_edge"] > 0 else row["away_team"]
+    splits_total_lean = None
+    if pd.notna(pred_total) and abs(pred_total - row["total_line"]) >= 2.0:
+        splits_total_lean = "Over" if pred_total > row["total_line"] else "Under"
+
     return f"""
     <div class="game-card" style="--away-color:{away_color}; --home-color:{home_color};">
       <div class="game-meta">
@@ -356,7 +369,7 @@ def render_game_card(row, team_logos: dict, bets: pd.DataFrame = None, notes: pd
       </div>
       <div class="game-footer">{format_weather(row)} &middot; Rest: {row['home_team']} {row['home_rest_days']}d / {row['away_team']} {row['away_rest_days']}d</div>
       {render_analyst_note_block(row['game_id'], notes) if notes is not None else ""}
-      {render_splits_block(row['game_id'], splits, row['away_team'], row['home_team']) if splits is not None else ""}
+      {render_splits_block(row['game_id'], splits, row['away_team'], row['home_team'], splits_spread_lean, splits_total_lean) if splits is not None else ""}
       {render_bets_block(row['game_id'], bets) if bets is not None else ""}
     </div>
     """
@@ -500,7 +513,81 @@ def load_betting_splits() -> pd.DataFrame:
 SPLITS_GAP_FLAG = 10  # pts of handle-minus-bets gap worth highlighting
 
 
-def render_splits_block(game_id: str, splits: pd.DataFrame, away: str, home: str) -> str:
+SPLITS_PUBLIC_MIN = 60  # % of bets on one side before we call it "the public side"
+
+
+def splits_takeaways(g: pd.DataFrame, away: str, home: str,
+                     model_spread_lean: str = None, model_total_lean: str = None) -> list[str]:
+    """Plain-English reads of one game's splits. Public side = where the
+    tickets are (retail book: DraftKings); money side = where %handle runs
+    well ahead of %bets (Circa if we have it, since it is the sharp-leaning
+    book, else DraftKings -- which is only a retail-money signal, not a pro
+    signal). Model overlay is only passed when the model's lean is material."""
+    books = set(g["book"])
+    public_book = next((b for b in ("DraftKings", "BetMGM", "Circa") if b in books), None)
+    money_book = "Circa" if "Circa" in books else public_book
+    if public_book is None:
+        return []
+
+    def side_rows(book: str, market: str) -> pd.DataFrame:
+        r = g[(g["book"] == book) & (g["market"] == market)].copy()
+        r["gap"] = r["pct_handle"] - r["pct_bets"]
+        return r
+
+    def label(r, market: str) -> str:
+        if market == "spread" and pd.notna(r["line"]):
+            return f'{r["selection"]} {r["line"]:+g}'
+        if market == "total" and pd.notna(r["line"]):
+            return f'{r["selection"]} {r["line"]:g}'
+        return str(r["selection"])
+
+    money_name = "Pros (Circa)" if money_book == "Circa" else "Bigger money"
+    out = []
+    for market, title in (("spread", "Spread"), ("total", "Total"), ("moneyline", "ML")):
+        pr, mr = side_rows(public_book, market), side_rows(money_book, market)
+        if pr.empty or mr.empty:
+            continue
+        pub = pr.loc[pr["pct_bets"].idxmax()]
+        has_public = pub["pct_bets"] >= SPLITS_PUBLIC_MIN
+        mon = mr.loc[mr["gap"].idxmax()]
+        has_money = mon["gap"] >= SPLITS_GAP_FLAG
+        pub_sel, mon_sel = pub["selection"], mon["selection"]
+        before = len(out)
+        if has_public and has_money and pub_sel != mon_sel:
+            out.append(f'<b>{title}:</b> public is on {label(pub, market)} ({pub["pct_bets"]:.0f}% of bets) but '
+                       f'{money_name.lower()} is on {label(mon, market)} ({mon["pct_bets"]:.0f}% of bets but '
+                       f'{mon["pct_handle"]:.0f}% of handle). <span class="split-money">Tickets vs. money split.</span>')
+        elif has_public and has_money:
+            out.append(f'<b>{title}:</b> public and {money_name.lower()} both on {label(pub, market)} '
+                       f'({pub["pct_bets"]:.0f}% bets, {mon["pct_handle"]:.0f}% handle).')
+        elif has_public:
+            out.append(f'<b>{title}:</b> public side is {label(pub, market)} ({pub["pct_bets"]:.0f}% of bets); '
+                       f'no unusual money behind it.')
+        elif has_money:
+            out.append(f'<b>{title}:</b> tickets are about even, but {money_name.lower()} leans '
+                       f'{label(mon, market)} ({mon["pct_bets"]:.0f}% of bets but {mon["pct_handle"]:.0f}% of handle).')
+        if len(out) == before:
+            continue
+        lean = model_spread_lean if market == "spread" else model_total_lean if market == "total" else None
+        if lean:
+            roles = []
+            if has_public and lean == pub_sel:
+                roles.append("with the public")
+            if has_money and lean == mon_sel:
+                roles.append("with the money")
+            head = f'Model leans {lean}' + (" ATS" if market == "spread" else "") + ": "
+            if roles:
+                out.append(head + " and ".join(roles) + ".")
+            else:
+                out.append(head + "against the " + ("public" if has_public else "money") + " side.")
+    extremes = g[(g["pct_bets"] == 0) | (g["pct_bets"] == 100) | (g["pct_handle"] == 0) | (g["pct_handle"] == 100)]
+    if not extremes.empty:
+        out.append('<span class="split-tix">Thin market:</span> some sides show 0% or 100%, so treat those reads as noise.')
+    return out[:8]
+
+
+def render_splits_block(game_id: str, splits: pd.DataFrame, away: str, home: str,
+                        model_spread_lean: str = None, model_total_lean: str = None) -> str:
     """Per-book betting splits for one game. Gap = %handle - %bets: a big
     positive gap means larger-than-average bets on that side (money), a big
     negative gap means a ticket-heavy (public) side. Built as ONE unindented,
@@ -547,9 +634,16 @@ def render_splits_block(game_id: str, splits: pd.DataFrame, away: str, home: str
             f'{"".join(rows)}</table></div>')
     legend = ('<div class="splits-legend">Gap = % handle &minus; % bets. '
               '<span class="split-money">+10 or more</span>: bigger-than-average bets (money). '
-              '<span class="split-tix">&minus;10 or less</span>: ticket-heavy (public).</div>')
+              '<span class="split-tix">&minus;10 or less</span>: ticket-heavy (public). '
+              'DraftKings is a retail book, so its "money" side is a hint, not proof of pro action; '
+              'Circa is the sharp-leaning book.</div>')
+    takeaways = splits_takeaways(g, away, home, model_spread_lean, model_total_lean)
+    read = ""
+    if takeaways:
+        read = ('<div class="splits-read"><div class="splits-read-label">THE READ</div>'
+                + "".join(f'<div class="splits-read-item">{t}</div>' for t in takeaways) + '</div>')
     return (f'<div class="splits"><div class="splits-label">BETTING SPLITS</div>'
-            f'<div class="splits-books">{"".join(parts)}</div>{legend}</div>')
+            f'<div class="splits-body"><div class="splits-books">{"".join(parts)}</div>{read}</div>{legend}</div>')
 
 
 def _use_live_predictions_for_pending(week_predictions: pd.DataFrame, live: pd.DataFrame) -> pd.DataFrame:
