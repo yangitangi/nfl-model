@@ -269,3 +269,4 @@ game_id,week,note,created_at
 2026_16_TEN_LV,16,"WEEK 16 EARLY READ: model TEN -0.6 vs LV -2.5 (TEN +2.5, 3.1 edge) and total 56.4 vs 51.5 (+4.9 over, largest total gap). Totals model has run hot; treat the total as low confidence.",2026-12-23T00:20:55.080112+00:00
 2026_16_SF_KC,16,"WEEK 16 EARLY READ: model SF -4.1 vs -3.0 (SF 1.1), total 50.2 vs 46.5 (+3.7 over). KC just lost to NE on MNF (Mahomes status to confirm).",2026-12-23T00:20:55.080112+00:00
 2026_16_JAX_DAL,16,"WEEK 16 EARLY READ: model JAX -2.8 vs -3.5 (DAL 0.7), total 55.2 vs 54.5. JAX QB unconfirmed: Lawrence in concussion protocol, Ewers started Week 15; model uses the current starter.",2026-12-23T00:20:55.080112+00:00
+2026_16_HOU_PHI,16,"USER BET (not in the bet tracker, which can't grade half bets): Texans 2nd-half -3.5. Grade by hand from the half-time score after the game. Full-game model: HOU -8.6 vs -7 (HOU 1.6); Sasser has HOU only -3.2 (takes PHI +7).",2026-12-24T00:59:49.111156+00:00
